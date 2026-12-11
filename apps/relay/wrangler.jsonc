@@ -1,0 +1,27 @@
+{
+  "name": "link-claude-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-04",
+  "workers_dev": true,
+  "vars": {
+    "ALLOW_INSECURE_HTTP": "false"
+  },
+  "assets": {
+    "directory": "../pwa/dist",
+    "not_found_handling": "single-page-application"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "DAEMON_OBJECT",
+        "class_name": "DaemonObject"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["DaemonObject"]
+    }
+  ]
+}

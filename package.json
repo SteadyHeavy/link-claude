@@ -1,0 +1,30 @@
+{
+  "name": "link-claude",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=20.19 <27"
+  },
+  "scripts": {
+    "build": "npm run build -w @link-claude/protocol && npm run build -w @link-claude/daemon && npm run build -w @link-claude/pwa && npm run build -w @link-claude/relay",
+    "typecheck": "npm run build -w @link-claude/protocol && npm run typecheck --workspaces --if-present",
+    "test": "npm run build -w @link-claude/protocol && npm run test --workspaces --if-present",
+    "test:e2e": "npm run build && tsx apps/daemon/test/e2e.ts",
+    "test:no-listener": "npm run build -w @link-claude/daemon && tsx apps/daemon/test/no-listener.ts",
+    "dev:relay": "npm run dev -w @link-claude/relay",
+    "dev:relay:compat": "npm run dev:compat -w @link-claude/relay",
+    "dev:daemon": "npm run dev -w @link-claude/daemon -- run",
+    "dev:pwa": "npm run dev -w @link-claude/pwa",
+    "check": "npm run typecheck && npm test && npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.0"
+  }
+}

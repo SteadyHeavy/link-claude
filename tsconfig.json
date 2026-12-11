@@ -1,0 +1,9 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/protocol" },
+    { "path": "apps/relay" },
+    { "path": "apps/daemon" },
+    { "path": "apps/pwa" }
+  ]
+}

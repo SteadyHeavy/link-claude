@@ -1,0 +1,22 @@
+{
+  "name": "@link-claude/relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "dev": "wrangler dev",
+    "dev:compat": "wrangler-ubuntu20 dev",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@link-claude/protocol": "0.1.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "4.20260702.1",
+    "vitest": "^4.0.0",
+    "wrangler": "4.86.0",
+    "wrangler-ubuntu20": "npm:wrangler@3.90.0"
+  }
+}

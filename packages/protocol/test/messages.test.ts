@@ -1,0 +1,64 @@
+import { describe, expect, it } from 'vitest';
+import {
+  canonicalJson,
+  deviceCommandSchema,
+  LIMITS,
+  parseTextFrame,
+  PROTOCOL_VERSION,
+  relayDaemonCommandSchema,
+} from '@link-claude/protocol';
+
+const requestId = crypto.randomUUID();
+
+describe('protocol frames', () => {
+  it('accepts a command without client-supplied identity', () => {
+    const frame = JSON.stringify({
+      v: PROTOCOL_VERSION,
+      type: 'command.submit',
+      requestId,
+      commandId: crypto.randomUUID(),
+      workspaceId: 'default',
+      text: 'hello',
+    });
+    expect(parseTextFrame(frame, LIMITS.deviceFrameBytes, deviceCommandSchema).type).toBe('command.submit');
+  });
+
+  it('rejects unknown identity fields and versions', () => {
+    const command = {
+      v: PROTOCOL_VERSION,
+      type: 'hello',
+      requestId,
+      afterSeq: 0,
+      deviceId: crypto.randomUUID(),
+    };
+    expect(deviceCommandSchema.safeParse(command).success).toBe(false);
+    expect(deviceCommandSchema.safeParse({ ...command, v: 2 }).success).toBe(false);
+  });
+
+  it('rejects malformed, oversized and invalid frames', () => {
+    expect(() => parseTextFrame('{', 100, deviceCommandSchema)).toThrowError(expect.objectContaining({ code: 'invalid_json' }));
+    expect(() => parseTextFrame('{}', 100, deviceCommandSchema)).toThrowError(expect.objectContaining({ code: 'invalid_message' }));
+    expect(() => parseTextFrame('"é"', 1, deviceCommandSchema)).toThrowError(expect.objectContaining({ code: 'frame_too_large' }));
+  });
+
+  it('validates Relay-injected identity separately', () => {
+    const command = deviceCommandSchema.parse({
+      v: 1,
+      type: 'hello',
+      requestId,
+      afterSeq: 0,
+    });
+    const forwarded = relayDaemonCommandSchema.parse({
+      v: 1,
+      type: 'device.command',
+      deviceId: crypto.randomUUID(),
+      connectionId: crypto.randomUUID(),
+      command,
+    });
+    expect(forwarded.command).toEqual(command);
+  });
+
+  it('canonicalizes object keys for request hashes', () => {
+    expect(canonicalJson({ b: [2, true], a: 1 })).toBe('{"a":1,"b":[2,true]}');
+  });
+});
