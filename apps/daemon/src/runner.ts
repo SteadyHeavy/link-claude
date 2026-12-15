@@ -1,9 +1,9 @@
 import { join } from 'node:path';
 import type { DeviceCommand, Target, Workspace } from '@link-claude/protocol';
-import { LIMITS } from '@link-claude/protocol';
+import { LIMITS, permissionModeSchema } from '@link-claude/protocol';
 import type { AgentDriver, AgentRunRequest } from './agent.js';
 import type { ApprovalManager } from './approval.js';
-import type { CommandExecution, Store } from './store.js';
+import type { CommandExecution, InternalSession, Store } from './store.js';
 
 interface WorkspaceState {
   queue: string[];
@@ -14,6 +14,8 @@ export class Runner {
   private readonly states = new Map<string, WorkspaceState>();
   private readonly controllers = new Map<string, AbortController>();
   private readonly tasks = new Set<Promise<void>>();
+  private readonly deletionTasks = new Set<Promise<CommandExecution>>();
+  private readonly deletingSessions = new Set<string>();
   private stopped = false;
 
   constructor(
@@ -35,11 +37,20 @@ export class Runner {
         type: command.type,
         workspaceId: command.workspaceId,
         sessionId: command.sessionId,
+        permissionMode: command.permissionMode,
         text: command.text,
       },
       target,
       mutate: () => {
         if (this.stopped) return { status: 'rejected', result: { error: 'daemon_stopping' }, workspaceId: workspace.id };
+        if (command.sessionId && this.deletingSessions.has(command.sessionId)) {
+          return {
+            status: 'rejected',
+            result: { error: 'session_deleting' },
+            workspaceId: workspace.id,
+            sessionId: command.sessionId,
+          };
+        }
         if (this.store.countActiveInWorkspace(workspace.id) >= LIMITS.workspaceQueue) {
           return { status: 'rejected', result: { error: 'queue_full' }, workspaceId: workspace.id };
         }
@@ -68,6 +79,79 @@ export class Runner {
     });
     if (execution.kind === 'accepted' && execution.status === 'queued') this.enqueue(command.commandId, workspace.id);
     return execution;
+  }
+
+  async deleteSession(
+    command: Extract<DeviceCommand, { type: 'session.delete' }>,
+    deviceId: string,
+    target: Target,
+  ): Promise<CommandExecution> {
+    const task = this.performSessionDeletion(command, deviceId, target);
+    this.deletionTasks.add(task);
+    try {
+      return await task;
+    } finally {
+      this.deletionTasks.delete(task);
+    }
+  }
+
+  private async performSessionDeletion(
+    command: Extract<DeviceCommand, { type: 'session.delete' }>,
+    deviceId: string,
+    target: Target,
+  ): Promise<CommandExecution> {
+    let session: InternalSession | undefined;
+    let workspace: Workspace | undefined;
+    const reservation = this.store.executeCommand({
+      commandId: command.commandId,
+      deviceId,
+      request: { type: command.type, sessionId: command.sessionId },
+      target,
+      mutate: () => {
+        if (this.stopped) return { status: 'rejected', result: { error: 'daemon_stopping' } };
+        if (this.deletingSessions.has(command.sessionId)) {
+          return { status: 'rejected', result: { error: 'session_deleting' } };
+        }
+        session = this.store.getSession(command.sessionId);
+        if (!session) return { status: 'rejected', result: { error: 'session_not_found' } };
+        workspace = this.workspaces.find((entry) => entry.id === session!.workspaceId);
+        if (!workspace) return { status: 'rejected', result: { error: 'workspace_not_found' } };
+        if (this.store.countActiveInSession(command.sessionId) > 0) {
+          return { status: 'rejected', result: { error: 'session_busy' }, workspaceId: workspace.id };
+        }
+        if (session.sdkSessionId && this.store.countSharedSdkSession(session.id, session.sdkSessionId) > 0) {
+          return { status: 'rejected', result: { error: 'sdk_session_shared' }, workspaceId: workspace.id };
+        }
+        return {
+          status: 'running',
+          result: { sessionId: session.id, status: 'deleting' },
+          workspaceId: workspace.id,
+        };
+      },
+    });
+    if (reservation.kind !== 'accepted' || reservation.status !== 'running' || !session || !workspace) return reservation;
+
+    const deletingSession = session;
+    const deletingWorkspace = workspace;
+    this.deletingSessions.add(deletingSession.id);
+    try {
+      if (deletingSession.sdkSessionId && this.driver.deleteSession) {
+        await this.driver.deleteSession({
+          sdkSessionId: deletingSession.sdkSessionId,
+          workspace: deletingWorkspace,
+          claudeConfigDir: join(this.stateDir, 'claude-config'),
+        });
+      }
+      return this.store.completeSessionDeletion({
+        commandId: command.commandId,
+        sessionId: deletingSession.id,
+        target,
+      });
+    } catch (error) {
+      return this.store.failSessionDeletion(command.commandId, target, error);
+    } finally {
+      this.deletingSessions.delete(deletingSession.id);
+    }
   }
 
   cancel(command: Extract<DeviceCommand, { type: 'command.cancel' }>, deviceId: string, target: Target): CommandExecution {
@@ -107,7 +191,7 @@ export class Runner {
   async stop(): Promise<void> {
     this.stopped = true;
     for (const controller of this.controllers.values()) controller.abort();
-    await Promise.allSettled([...this.tasks]);
+    await Promise.allSettled([...this.tasks, ...this.deletionTasks]);
   }
 
   private enqueue(commandId: string, workspaceId: string): void {
@@ -150,6 +234,7 @@ export class Runner {
         ...(session.sdkSessionId ? { sdkSessionId: session.sdkSessionId } : {}),
         workspace,
         text: this.promptFor(commandId),
+        permissionMode: this.permissionModeFor(commandId),
         claudeConfigDir: join(this.stateDir, 'claude-config'),
         ...(this.model ? { model: this.model } : {}),
         signal: controller.signal,
@@ -198,5 +283,10 @@ export class Runner {
     const request = this.store.getCommandRequest(commandId);
     if (typeof request.text !== 'string') throw new Error('Stored prompt is invalid');
     return request.text;
+  }
+
+  private permissionModeFor(commandId: string) {
+    const request = this.store.getCommandRequest(commandId);
+    return permissionModeSchema.parse(request.permissionMode ?? 'auto');
   }
 }

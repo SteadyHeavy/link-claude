@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 export const idSchema = z.string().uuid();
 export const workspaceIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
+export const permissionModeSchema = z.enum(['default', 'acceptEdits', 'bypassPermissions', 'plan', 'dontAsk', 'auto']);
 export const timestampSchema = z.string().datetime();
 export const seqSchema = z.number().int().positive().safe();
 export const cursorSchema = z.number().int().nonnegative().safe();
@@ -73,6 +74,7 @@ export const eventKindSchema = z.enum([
   'command.ack',
   'command.status',
   'session.upsert',
+  'session.deleted',
   'message.user',
   'assistant.delta',
   'assistant.message',
@@ -106,6 +108,7 @@ export const snapshotSchema = z.object({
   activeCommands: z.array(commandInfoSchema).max(1000),
 }).strict();
 
+export type PermissionMode = z.infer<typeof permissionModeSchema>;
 export type Workspace = z.infer<typeof workspaceSchema>;
 export type Session = z.infer<typeof sessionSchema>;
 export type CommandStatus = z.infer<typeof commandStatusSchema>;

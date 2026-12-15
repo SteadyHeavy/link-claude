@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   PROTOCOL_VERSION,
   type DeviceCommand,
+  type PermissionMode,
   type StreamEvent,
 } from '@link-claude/protocol';
 import {
@@ -30,6 +31,7 @@ interface ConnectionOptions {
   daemonId: string;
   onAuthFailure: () => void;
   onSessionAccepted: (sessionId: string) => void;
+  onSessionDeleted: (sessionId: string) => void;
 }
 
 function sendFrame(socket: WebSocket, command: DeviceCommand): boolean {
@@ -46,6 +48,7 @@ export function useDaemonConnection({
   daemonId,
   onAuthFailure,
   onSessionAccepted,
+  onSessionDeleted,
 }: ConnectionOptions) {
   const [state, setState] = useState<ChatState>(initialChatState);
   const stateRef = useRef(state);
@@ -58,8 +61,8 @@ export function useDaemonConnection({
   const socketRef = useRef<WebSocket | null>(null);
   const trackerRef = useRef<CommandTracker | null>(null);
   if (trackerRef.current === null) trackerRef.current = new CommandTracker();
-  const callbacksRef = useRef({ onAuthFailure, onSessionAccepted });
-  callbacksRef.current = { onAuthFailure, onSessionAccepted };
+  const callbacksRef = useRef({ onAuthFailure, onSessionAccepted, onSessionDeleted });
+  callbacksRef.current = { onAuthFailure, onSessionAccepted, onSessionDeleted };
 
   // Dispatch synchronously to a ref as well as to React. This prevents two
   // frames arriving in the same task from being computed from a stale cursor.
@@ -72,6 +75,7 @@ export function useDaemonConnection({
   useEffect(() => {
     let stopped = false;
     let attempts = 0;
+    let snapshotRequestedForStream: string | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
     dispatch({ type: 'reset' });
@@ -189,7 +193,21 @@ export function useDaemonConnection({
             }
 
             if (message.type === 'event') {
+              const currentStreamId = stateRef.current.streamId;
+              if (currentStreamId && message.event.streamId !== currentStreamId
+                && snapshotRequestedForStream !== message.event.streamId) {
+                snapshotRequestedForStream = message.event.streamId;
+                sendFrame(socket, {
+                  v: PROTOCOL_VERSION,
+                  type: 'hello',
+                  requestId: crypto.randomUUID(),
+                  afterSeq: 0,
+                });
+              }
               dispatch({ type: 'event', event: message.event });
+              if (message.event.kind === 'session.deleted' && message.event.sessionId) {
+                callbacksRef.current.onSessionDeleted(message.event.sessionId);
+              }
               handleCommandAck(message.event);
               if (needsReplay(stateRef.current) && stateRef.current.replay === null) {
                 startReplay(replayAfterSeq(stateRef.current), socket);
@@ -305,9 +323,13 @@ export function useDaemonConnection({
     }
   }, [refreshPending]);
 
-  const submitCommand = useCallback((workspaceId: string, text: string, sessionId?: string) => {
-    const command = trackerRef.current!.createSubmit(workspaceId, text, sessionId);
+  const submitCommand = useCallback((workspaceId: string, text: string, sessionId?: string, permissionMode: PermissionMode = 'auto') => {
+    const command = trackerRef.current!.createSubmit(workspaceId, text, sessionId, permissionMode);
     sendSideEffect(command);
+  }, [sendSideEffect]);
+
+  const deleteSession = useCallback((sessionId: string) => {
+    sendSideEffect(trackerRef.current!.createSessionDelete(sessionId));
   }, [sendSideEffect]);
 
   const cancelCommand = useCallback((targetCommandId: string) => {
@@ -338,6 +360,7 @@ export function useDaemonConnection({
     },
     pendingCommands,
     submitCommand,
+    deleteSession,
     cancelCommand,
     respondApproval,
     retryCommand,

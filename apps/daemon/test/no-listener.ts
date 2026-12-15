@@ -29,6 +29,7 @@ const child = spawn(process.execPath, [
     ...process.env,
     LINK_CLAUDE_ALLOW_INSECURE_RELAY: 'true',
     LINK_CLAUDE_ALLOW_MOCK_AGENT: 'true',
+    LINK_CLAUDE_RELAY_PROXY: undefined,
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });

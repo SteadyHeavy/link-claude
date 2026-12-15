@@ -91,13 +91,14 @@ export class Store {
   private transactionDepth = 0;
   private pendingEvents: PendingEvent[] = [];
   private eventListener: ((event: StreamEvent, target?: Target) => void) = () => undefined;
-  readonly streamId: string;
+  streamId: string;
 
   constructor(private readonly stateDir: string) {
     const databasePath = join(stateDir, 'daemon.sqlite3');
     this.db = new Database(databasePath);
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('foreign_keys = ON');
+    this.db.pragma('secure_delete = ON');
     this.db.pragma('busy_timeout = 5000');
     this.db.pragma('synchronous = FULL');
     this.db.exec(`
@@ -361,6 +362,20 @@ export class Store {
     return row.count;
   }
 
+  countActiveInSession(sessionId: string): number {
+    const row = this.db.prepare(`
+      SELECT COUNT(*) AS count FROM commands
+      WHERE session_id = ? AND status IN ('queued', 'running', 'waiting_approval', 'cancelling')
+    `).get(sessionId) as { count: number };
+    return row.count;
+  }
+
+  countSharedSdkSession(sessionId: string, sdkSessionId: string): number {
+    const row = this.db.prepare('SELECT COUNT(*) AS count FROM sessions WHERE id != ? AND sdk_session_id = ?')
+      .get(sessionId, sdkSessionId) as { count: number };
+    return row.count;
+  }
+
   setCommandStatus(commandId: string, status: CommandStatus, result?: unknown, error?: string): void {
     this.inTransaction(() => {
       const row = this.db.prepare('SELECT * FROM commands WHERE command_id = ?').get(commandId) as CommandRow | undefined;
@@ -478,6 +493,135 @@ export class Store {
       AND workspace_id IS NOT NULL AND session_id IS NOT NULL ORDER BY created_at LIMIT 1000
     `).all() as CommandRow[];
     return rows.map((row) => this.commandInfo(row));
+  }
+
+  completeSessionDeletion(options: {
+    commandId: string;
+    sessionId: string;
+    target: Target;
+  }): CommandExecution {
+    const previousStreamId = this.streamId;
+    try {
+      const result = this.inTransaction(() => {
+        const session = this.getSession(options.sessionId);
+        if (!session) throw new Error('session_not_found');
+        if (this.countActiveInSession(options.sessionId) > 0) throw new Error('session_busy');
+        const commandIds = this.relatedSessionCommandIds(options.sessionId, options.commandId);
+        const directCommandIds = this.db.prepare('SELECT command_id FROM commands WHERE session_id = ?')
+          .all(options.sessionId) as Array<{ command_id: string }>;
+        const directIds = directCommandIds.map((row) => row.command_id);
+        const allIds = [...commandIds];
+        const placeholders = allIds.map(() => '?').join(',');
+
+        if (directIds.length > 0) {
+          this.db.prepare(`DELETE FROM approvals WHERE command_id IN (${directIds.map(() => '?').join(',')})`).run(...directIds);
+        }
+        this.db.prepare(`DELETE FROM audit WHERE session_id = ?${placeholders ? ` OR command_id IN (${placeholders})` : ''}`)
+          .run(options.sessionId, ...allIds);
+        this.db.prepare(`DELETE FROM events WHERE session_id = ?${placeholders ? ` OR command_id IN (${placeholders})` : ''}`)
+          .run(options.sessionId, ...allIds);
+        if (placeholders) this.db.prepare(`DELETE FROM commands WHERE command_id IN (${placeholders})`).run(...allIds);
+        this.db.prepare('DELETE FROM sessions WHERE id = ?').run(options.sessionId);
+
+        const nextStreamId = randomUUID();
+        const survivors = this.db.prepare('SELECT seq FROM events ORDER BY seq').all() as Array<{ seq: number }>;
+        this.db.prepare('UPDATE events SET seq = -seq').run();
+        survivors.forEach((row, index) => {
+          this.db.prepare('UPDATE events SET seq = ?, stream_id = ? WHERE seq = ?')
+            .run(index + 1, nextStreamId, -row.seq);
+        });
+        this.db.prepare('UPDATE meta SET value = ? WHERE key = ?').run(nextStreamId, 'stream_id');
+        this.db.prepare('UPDATE sqlite_sequence SET seq = ? WHERE name = ?').run(survivors.length, 'events');
+        this.streamId = nextStreamId;
+
+        const deletionResult = { sessionId: options.sessionId, status: 'deleted' };
+        this.db.prepare('UPDATE commands SET status = ?, result_json = ?, error = NULL, updated_at = ? WHERE command_id = ?')
+          .run('succeeded', JSON.stringify(deletionResult), now(), options.commandId);
+        this.append('session.deleted', {
+          sessionId: options.sessionId,
+          workspaceId: session.workspaceId,
+        }, {
+          workspaceId: session.workspaceId,
+          sessionId: options.sessionId,
+          commandId: options.commandId,
+        });
+        this.append('command.ack', {
+          commandId: options.commandId,
+          status: 'accepted',
+          result: deletionResult,
+        }, {
+          commandId: options.commandId,
+          workspaceId: session.workspaceId,
+          target: options.target,
+        });
+        return {
+          kind: 'accepted' as const,
+          commandId: options.commandId,
+          status: 'succeeded' as const,
+          result: deletionResult,
+          workspaceId: session.workspaceId,
+        };
+      });
+      try {
+        this.db.pragma('wal_checkpoint(TRUNCATE)');
+      } catch (error) {
+        console.error('SQLite checkpoint after session deletion failed', error);
+      }
+      this.chmodDatabaseFiles();
+      return result;
+    } catch (error) {
+      this.streamId = previousStreamId;
+      throw error;
+    }
+  }
+
+  failSessionDeletion(commandId: string, target: Target, error: unknown): CommandExecution {
+    return this.inTransaction(() => {
+      const row = this.db.prepare('SELECT * FROM commands WHERE command_id = ?').get(commandId) as CommandRow | undefined;
+      if (!row) throw new Error('command_not_found');
+      const message = error instanceof Error ? error.message : 'session_delete_failed';
+      const result = { error: message };
+      this.db.prepare('UPDATE commands SET status = ?, result_json = ?, error = ?, updated_at = ? WHERE command_id = ?')
+        .run('failed', JSON.stringify(result), message, now(), commandId);
+      this.append('command.ack', { commandId, status: 'rejected', result, error: message }, {
+        commandId,
+        workspaceId: row.workspace_id ?? undefined,
+        target,
+      });
+      return {
+        kind: 'accepted' as const,
+        commandId,
+        status: 'failed' as const,
+        result,
+        workspaceId: row.workspace_id ?? undefined,
+      };
+    });
+  }
+
+  private relatedSessionCommandIds(sessionId: string, reservedCommandId: string): Set<string> {
+    const direct = this.db.prepare('SELECT command_id FROM commands WHERE session_id = ?')
+      .all(sessionId) as Array<{ command_id: string }>;
+    const directIds = new Set(direct.map((row) => row.command_id));
+    const approvalIds = direct.length > 0
+      ? new Set((this.db.prepare(`SELECT approval_id FROM approvals WHERE command_id IN (${direct.map(() => '?').join(',')})`)
+        .all(...directIds) as Array<{ approval_id: string }>).map((row) => row.approval_id))
+      : new Set<string>();
+    const related = new Set(directIds);
+    const commands = this.db.prepare('SELECT command_id, request_json FROM commands').all() as Array<{ command_id: string; request_json: string }>;
+    for (const row of commands) {
+      if (row.command_id === reservedCommandId || related.has(row.command_id)) continue;
+      try {
+        const request = JSON.parse(row.request_json) as Record<string, unknown>;
+        if ((request.type === 'approval.respond' && approvalIds.has(String(request.approvalId)))
+          || (request.type === 'command.cancel' && directIds.has(String(request.targetCommandId)))
+          || (request.type === 'session.delete' && request.sessionId === sessionId)) {
+          related.add(row.command_id);
+        }
+      } catch {
+        // Invalid historical request JSON is not related to this deletion.
+      }
+    }
+    return related;
   }
 
   latestSeq(): number {

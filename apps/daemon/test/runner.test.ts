@@ -42,6 +42,17 @@ describe('command idempotency and event stream', () => {
     store.close();
   });
 
+  it('persists the selected permission mode and includes it in command idempotency', async () => {
+    const { store, driver, runner, deviceId, route } = setup();
+    const command = { ...submit(), permissionMode: 'plan' as const };
+    runner.submit(command, deviceId, route);
+    await waitFor(() => store.getCommand(command.commandId)?.status === 'succeeded');
+
+    expect(driver.calls[0]?.permissionMode).toBe('plan');
+    expect(runner.submit({ ...command, permissionMode: 'auto' }, deviceId, route).kind).toBe('conflict');
+    store.close();
+  });
+
   it('keeps one active run per workspace', async () => {
     const { store, driver, runner, deviceId, route } = setup();
     let release!: (value: { result: string; isError: boolean; subtype: string }) => void;

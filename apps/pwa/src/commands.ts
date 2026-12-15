@@ -1,8 +1,8 @@
-import { PROTOCOL_VERSION, type DeviceCommand } from '@link-claude/protocol';
+import { PROTOCOL_VERSION, type DeviceCommand, type PermissionMode } from '@link-claude/protocol';
 
 export type SideEffectCommand = Extract<
   DeviceCommand,
-  { type: 'command.submit' | 'command.cancel' | 'approval.respond' }
+  { type: 'command.submit' | 'command.cancel' | 'approval.respond' | 'session.delete' }
 >;
 
 export interface TrackedCommand {
@@ -24,7 +24,7 @@ export class CommandTracker {
 
   constructor(private readonly newId: IdFactory = browserIdFactory) {}
 
-  createSubmit(workspaceId: string, text: string, sessionId?: string): SideEffectCommand {
+  createSubmit(workspaceId: string, text: string, sessionId?: string, permissionMode: PermissionMode = 'auto'): SideEffectCommand {
     return this.track({
       v: PROTOCOL_VERSION,
       type: 'command.submit',
@@ -32,7 +32,18 @@ export class CommandTracker {
       commandId: this.newId(),
       workspaceId,
       ...(sessionId === undefined ? {} : { sessionId }),
+      permissionMode,
       text,
+    });
+  }
+
+  createSessionDelete(sessionId: string): SideEffectCommand {
+    return this.track({
+      v: PROTOCOL_VERSION,
+      type: 'session.delete',
+      requestId: this.newId(),
+      commandId: this.newId(),
+      sessionId,
     });
   }
 

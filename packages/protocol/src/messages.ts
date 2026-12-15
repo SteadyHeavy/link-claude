@@ -3,6 +3,7 @@ import { LIMITS, PROTOCOL_VERSION } from './limits.js';
 import {
   cursorSchema,
   idSchema,
+  permissionModeSchema,
   recordSchema,
   snapshotSchema,
   streamEventSchema,
@@ -26,7 +27,14 @@ export const deviceCommandSchema = z.discriminatedUnion('type', [
     commandId: idSchema,
     workspaceId: workspaceIdSchema,
     sessionId: idSchema.optional(),
+    permissionMode: permissionModeSchema.default('auto'),
     text: z.string().min(1).max(LIMITS.promptCharacters),
+  }).strict(),
+  z.object({
+    ...commandBase,
+    type: z.literal('session.delete'),
+    commandId: idSchema,
+    sessionId: idSchema,
   }).strict(),
   z.object({
     ...commandBase,

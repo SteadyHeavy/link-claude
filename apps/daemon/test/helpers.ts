@@ -1,11 +1,12 @@
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { AgentDriver, AgentRunRequest, AgentRunResult } from '../src/agent.js';
+import type { AgentDriver, AgentRunRequest, AgentRunResult, AgentSessionDeleteRequest } from '../src/agent.js';
 import type { DeviceCommand, Target, Workspace } from '@link-claude/protocol';
 
 export class MockAgentDriver implements AgentDriver {
   readonly calls: AgentRunRequest[] = [];
+  readonly deletions: AgentSessionDeleteRequest[] = [];
   handler: (request: AgentRunRequest) => Promise<AgentRunResult> = async (request) => {
     request.emit('assistant.delta', { messageId: 'mock-message', blockIndex: 0, delta: 'ok' });
     request.emit('assistant.message', {
@@ -20,6 +21,10 @@ export class MockAgentDriver implements AgentDriver {
   async run(request: AgentRunRequest): Promise<AgentRunResult> {
     this.calls.push(request);
     return this.handler(request);
+  }
+
+  async deleteSession(request: AgentSessionDeleteRequest): Promise<void> {
+    this.deletions.push(request);
   }
 }
 
@@ -41,6 +46,7 @@ export function submit(commandId = crypto.randomUUID(), text = 'hello', sessionI
     commandId,
     workspaceId: workspace.id,
     ...(sessionId ? { sessionId } : {}),
+    permissionMode: 'auto',
     text,
   };
 }

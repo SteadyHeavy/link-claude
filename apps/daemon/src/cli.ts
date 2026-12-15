@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { AgentSdkDriver } from './sdk-driver.js';
 import {
   loadConfig,
+  appendNewWorkspaces,
+  resolveRuntimeWorkspaces,
   resolveWorkspaces,
   saveInitialConfig,
   StateLock,
@@ -15,6 +17,7 @@ import { createPairing, enrollDaemon } from './control.js';
 import { Logger } from './logger.js';
 import { LocalMockDriver } from './mock-driver.js';
 import { DaemonRuntime } from './runtime.js';
+import { createRelayProxyAgent } from './relay-proxy.js';
 
 function argument(name: string, args: string[]): string | undefined {
   const index = args.indexOf(name);
@@ -73,6 +76,7 @@ async function main(): Promise<void> {
     console.log(`link-claude\n\n  init --relay wss://HOST [--workspace ID=/absolute/path]\n  run\n  pair\n\nState directory: LINK_CLAUDE_STATE_DIR or --state-dir`);
     return;
   }
+  if (command === 'init' || command === 'run' || command === 'pair') createRelayProxyAgent();
 
   if (command === 'init') {
     const relay = argument('--relay', args);
@@ -112,8 +116,20 @@ async function main(): Promise<void> {
   if (mockAgent && process.env.LINK_CLAUDE_ALLOW_MOCK_AGENT !== 'true') {
     throw new Error('--mock-agent requires LINK_CLAUDE_ALLOW_MOCK_AGENT=true and must never be used in production');
   }
+  process.env.CLAUDE_CONFIG_DIR = join(stateDir, 'claude-config');
   const driver = mockAgent ? new LocalMockDriver() : new AgentSdkDriver();
-  const runtime = new DaemonRuntime(config, token, driver, logger, stateDir);
+  const persistedWorkspaces = config.workspaces;
+  const runtimeWorkspaces = resolveRuntimeWorkspaces(persistedWorkspaces, {
+    warn: (message) => logger.info(`Workspace discovery warning: ${message}`),
+  });
+  const refreshWorkspaces = (): void => {
+    const latest = resolveRuntimeWorkspaces(persistedWorkspaces, {
+      warn: (message) => logger.info(`Workspace discovery warning: ${message}`),
+    });
+    appendNewWorkspaces(runtimeWorkspaces, latest);
+  };
+  const runtimeConfig = { ...config, workspaces: runtimeWorkspaces };
+  const runtime = new DaemonRuntime(runtimeConfig, token, driver, logger, stateDir, refreshWorkspaces);
   runtime.start();
   await new Promise<void>((resolve) => {
     let stopping = false;

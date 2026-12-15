@@ -1,14 +1,36 @@
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { rm } from 'node:fs/promises';
 import {
+  deleteSession as deleteSdkSession,
   query,
   type HookInput,
   type HookJSONOutput,
   type SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
-import type { AgentDriver, AgentRunRequest, AgentRunResult } from './agent.js';
+import type { AgentDriver, AgentRunRequest, AgentRunResult, AgentSessionDeleteRequest } from './agent.js';
 import { evaluateToolPolicy } from './policy.js';
 import { StreamNormalizer } from './stream.js';
 
+const require = createRequire(import.meta.url);
+
+function resolveClaudeCodeExecutable(): string | undefined {
+  if (process.platform !== 'linux' || process.arch !== 'x64') return undefined;
+  // Workspace installs can nest this package; the SDK's default lookup only checks beside itself.
+  const packageJson = require.resolve('@anthropic-ai/claude-agent-sdk-linux-x64/package.json');
+  return join(dirname(packageJson), 'claude');
+}
+
 export class AgentSdkDriver implements AgentDriver {
+  async deleteSession(request: AgentSessionDeleteRequest): Promise<void> {
+    try {
+      await deleteSdkSession(request.sdkSessionId, { dir: request.workspace.root });
+    } catch (error) {
+      if (!(error instanceof Error) || !/not found/i.test(error.message)) throw error;
+    }
+    await rm(join(request.claudeConfigDir, 'session-env', request.sdkSessionId), { recursive: true, force: true });
+  }
+
   async run(request: AgentRunRequest): Promise<AgentRunResult> {
     const abortController = new AbortController();
     const abort = (): void => abortController.abort();
@@ -50,15 +72,19 @@ export class AgentSdkDriver implements AgentDriver {
     const environment: Record<string, string | undefined> = { ...process.env, CLAUDE_CONFIG_DIR: request.claudeConfigDir };
     delete environment.LINK_CLAUDE_ENROLL_TOKEN;
     delete environment.LINK_CLAUDE_DAEMON_TOKEN;
+    delete environment.LINK_CLAUDE_RELAY_PROXY;
 
+    const claudeCodeExecutable = resolveClaudeCodeExecutable();
     const running = query({
       prompt: prompt(),
       options: {
         cwd: request.workspace.root,
+        ...(claudeCodeExecutable ? { pathToClaudeCodeExecutable: claudeCodeExecutable } : {}),
         ...(sdkSessionId ? { resume: sdkSessionId } : {}),
-        model: request.model ?? 'claude-opus-5-5',
+        ...(request.model ? { model: request.model } : {}),
         includePartialMessages: true,
-        permissionMode: 'default',
+        permissionMode: request.permissionMode,
+        ...(request.permissionMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}),
         settingSources: [],
         abortController,
         env: environment,

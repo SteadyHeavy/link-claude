@@ -1,10 +1,12 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   chmodSync,
   closeSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -81,6 +83,88 @@ export function saveInitialConfig(stateDir: string, config: DaemonConfig, token:
   writePrivateFile(join(stateDir, 'daemon-token'), `${token}\n`, true);
 }
 
+function canonicalWorkspaceRoot(inputPath: string): string {
+  if (!isAbsolute(inputPath)) throw new Error('Workspace path must be absolute');
+  const root = realpathSync(resolve(inputPath));
+  if (!statSync(root).isDirectory()) throw new Error(`Workspace is not a directory: ${root}`);
+  if (root.length > 4096) throw new Error('Workspace path is too long');
+  return root;
+}
+
+export interface RuntimeWorkspaceOptions {
+  homeDirectory?: string;
+  warn?: (message: string) => void;
+}
+
+export function resolveRuntimeWorkspaces(
+  configured: readonly Workspace[],
+  options: RuntimeWorkspaceOptions = {},
+): Workspace[] {
+  const warn = options.warn ?? ((): void => {});
+  const workspaces: Workspace[] = [];
+  const ids = new Map<string, string>();
+  const roots = new Set<string>();
+
+  for (const workspace of configured) {
+    const root = canonicalWorkspaceRoot(workspace.root);
+    const previousRoot = ids.get(workspace.id);
+    if (previousRoot && previousRoot !== root) throw new Error(`Duplicate workspace ID: ${workspace.id}`);
+    ids.set(workspace.id, root);
+    if (roots.has(root)) continue;
+    roots.add(root);
+    workspaces.push({ ...workspace, root });
+  }
+
+  let home: string;
+  let entries: string[];
+  try {
+    home = canonicalWorkspaceRoot(options.homeDirectory ?? homedir());
+    entries = readdirSync(home).sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
+  } catch (error) {
+    warn(`Home workspace discovery failed: ${error instanceof Error ? error.message : String(error)}`);
+    return workspaces;
+  }
+
+  for (const name of entries) {
+    if (name.startsWith('.')) continue;
+    const candidate = join(home, name);
+    let root: string;
+    try {
+      const stat = lstatSync(candidate);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
+      root = canonicalWorkspaceRoot(candidate);
+    } catch (error) {
+      warn(`Skipping home workspace ${candidate}: ${error instanceof Error ? error.message : String(error)}`);
+      continue;
+    }
+    if (roots.has(root)) continue;
+    if (workspaces.length >= 100) {
+      warn('Home workspace discovery stopped at the 100-workspace limit');
+      break;
+    }
+
+    const baseId = `home-${createHash('sha256').update(root).digest('hex').slice(0, 24)}`;
+    let id = baseId;
+    for (let suffix = 2; ids.has(id); suffix += 1) id = `${baseId}-${suffix}`;
+    const displayName = Array.from(name).slice(0, 100).join('');
+    ids.set(id, root);
+    roots.add(root);
+    workspaces.push({ id, name: displayName, root });
+  }
+
+  return workspaces;
+}
+
+export function appendNewWorkspaces(current: Workspace[], latest: readonly Workspace[]): void {
+  const known = new Set(current.map((workspace) => workspace.id));
+  for (const workspace of latest) {
+    if (current.length >= 100) break;
+    if (known.has(workspace.id)) continue;
+    known.add(workspace.id);
+    current.push(workspace);
+  }
+}
+
 export function resolveWorkspaces(values: string[]): Workspace[] {
   const inputs = values.length > 0 ? values : [`default=${process.cwd()}`];
   const seen = new Set<string>();
@@ -92,10 +176,7 @@ export function resolveWorkspaces(values: string[]): Workspace[] {
       throw new Error(`Invalid or duplicate workspace ID: ${id}`);
     }
     seen.add(id);
-    const inputPath = value.slice(separator + 1);
-    if (!isAbsolute(inputPath)) throw new Error('Workspace path must be absolute');
-    const root = realpathSync(resolve(inputPath));
-    if (!statSync(root).isDirectory()) throw new Error(`Workspace is not a directory: ${root}`);
+    const root = canonicalWorkspaceRoot(value.slice(separator + 1));
     return { id, name: id, root };
   });
 }

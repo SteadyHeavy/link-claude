@@ -13,6 +13,7 @@ import {
 import WebSocket, { type RawData } from 'ws';
 import type { DaemonConfig } from './config.js';
 import { relayEndpoint } from './config.js';
+import { createRelayProxyAgent } from './relay-proxy.js';
 
 function rawText(data: RawData): string {
   if (Array.isArray(data)) return Buffer.concat(data).toString('utf8');
@@ -117,6 +118,7 @@ export class RelayConnector {
     if (this.stopped) return;
     const url = relayEndpoint(this.config.relayUrl, `/ws/daemon/${this.config.daemonId}`);
     const ws = new WebSocket(url, {
+      agent: createRelayProxyAgent(),
       headers: { Authorization: `Bearer ${this.token}` },
       rejectUnauthorized: true,
       handshakeTimeout: 15_000,

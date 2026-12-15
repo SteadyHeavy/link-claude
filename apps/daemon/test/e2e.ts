@@ -129,6 +129,7 @@ async function main(): Promise<void> {
   let runtime: DaemonRuntime | undefined;
   const devices: DeviceClient[] = [];
   process.env.LINK_CLAUDE_ALLOW_INSECURE_RELAY = 'true';
+  delete process.env.LINK_CLAUDE_RELAY_PROXY;
 
   try {
     await waitForRelay(child, () => logs);
@@ -199,8 +200,10 @@ async function main(): Promise<void> {
       approvalId: approval.approvalId,
       decision: 'approve',
     });
-    await device.waitForEvent((event) => event.commandId === approvalCommandId && event.kind === 'run.result' &&
+    const approvalResult = await device.waitForEvent((event) => event.commandId === approvalCommandId && event.kind === 'run.result' &&
       (event.payload as { status?: string }).status === 'succeeded');
+    const deletedSessionId = approvalResult.sessionId;
+    if (!deletedSessionId) throw new Error('Approval session ID was not emitted');
 
     const replayDevice = await DeviceClient.connect(cookie);
     devices.push(replayDevice);
@@ -223,6 +226,30 @@ async function main(): Promise<void> {
       throw new Error('Replay did not contain the original command');
     }
 
+    const deleteCommandId = crypto.randomUUID();
+    device.send({
+      v: PROTOCOL_VERSION,
+      type: 'session.delete',
+      requestId: crypto.randomUUID(),
+      commandId: deleteCommandId,
+      sessionId: deletedSessionId,
+    });
+    const deleted = await device.waitForEvent((event) => event.kind === 'session.deleted' && event.sessionId === deletedSessionId);
+    replayDevice.send({ v: PROTOCOL_VERSION, type: 'hello', requestId: crypto.randomUUID(), afterSeq: 0 });
+    const deletionSnapshot = await replayDevice.waitFor((message): message is Extract<DaemonMessage, { type: 'snapshot' }> =>
+      message.type === 'snapshot' && message.snapshot.streamId === deleted.streamId);
+    if (deletionSnapshot.snapshot.sessions.some((session) => session.id === deletedSessionId)) {
+      throw new Error('Deleted session remained in snapshot');
+    }
+    const deletionReplayRequestId = crypto.randomUUID();
+    replayDevice.send({ v: PROTOCOL_VERSION, type: 'replay.request', requestId: deletionReplayRequestId, afterSeq: 0 });
+    const deletionReplay = await replayDevice.waitFor((message): message is Extract<DaemonMessage, { type: 'replay.chunk' }> =>
+      message.type === 'replay.chunk' && message.requestId === deletionReplayRequestId);
+    if (deletionReplay.events.some((event) => event.kind === 'message.user'
+      && (event.payload as { text?: string }).text === 'approval please')) {
+      throw new Error('Deleted prompt remained in replay');
+    }
+
     const revoke = await fetch(`${origin}/api/devices/${me.device.id}`, {
       method: 'DELETE',
       headers: { Origin: origin, Cookie: cookie },
@@ -230,7 +257,7 @@ async function main(): Promise<void> {
     if (revoke.status !== 204) throw new Error(`Device revocation failed: ${revoke.status}`);
     const revokedMe = await fetch(`${origin}/api/me`, { headers: { Cookie: cookie } });
     if (revokedMe.status !== 401) throw new Error('Revoked cookie still authenticates');
-    console.log('E2E passed: enroll, pair, chat, dedup, approval, replay, revoke (mock Agent only)');
+    console.log('E2E passed: enroll, pair, chat, dedup, approval, replay, session delete, revoke (mock Agent only)');
   } finally {
     for (const device of devices) device.terminate();
     if (runtime) await runtime.stop();

@@ -14,6 +14,7 @@ npm run build
 - protocol strict schema、版本、身份字段、UTF-8 帧大小与 request canonicalization。
 - Relay token/hash/cookie、Origin、配对过期/单次/尝试次数、epoch、速率与发送队列。
 - daemon command ID 幂等/冲突、seq 补拉、workspace 串行、审批 approve/deny/timeout/cancel、路径策略和重启恢复。
+- daemon Relay HTTP CONNECT 代理覆盖 enrollment、pairing、长期 connector、Bearer/Proxy-Authorization、直连隔离、通用代理变量隔离、非法配置与错误脱敏；测试仅使用 loopback，不访问外网或真实 Claude。
 - PWA reducer 的重复/乱序/gap/replay、stream 切换、assistant 校正和同 ID 重试命令生成。
 - mock Agent 的 prompt → tool → approval → final，不访问真实 Claude。
 
@@ -49,6 +50,8 @@ curl.exe https://link-claude-relay.<你的-workers.dev子域>.workers.dev/api/he
 ```
 
 确认 daemon 日志显示 Relay connected，且浏览器 `/api/me` 在配对前为 401、配对后为 200。不要把 cookie 或 token 粘贴到日志/聊天。
+
+如使用 `LINK_CLAUDE_RELAY_PROXY`，还应在同一环境分别验证真实 `init`、mock daemon 的 data WSS 和 `pair` control WSS，并在代理侧确认 CONNECT 目标为实际 Relay 的 443 端口。使用独立 state dir 和 mock Agent，不发送真实 Claude prompt。loopback 自动测试不能替代这一步的 TLS-through-CONNECT 验证；另需用含虚拟凭据的非法代理值检查三个命令均清晰失败且错误不含凭据。
 
 ## iPhone 手测
 

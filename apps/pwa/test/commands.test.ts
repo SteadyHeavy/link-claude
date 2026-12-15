@@ -13,7 +13,7 @@ describe('CommandTracker', () => {
   it('retries an unacknowledged submit with the exact same request and command IDs', () => {
     const tracker = new CommandTracker(idFactory());
     const transport = vi.fn<(command: SideEffectCommand) => void>();
-    const command = tracker.createSubmit('main', 'hello');
+    const command = tracker.createSubmit('main', 'hello', undefined, 'plan');
 
     tracker.send(command, transport);
     tracker.retry(command.commandId, transport);
@@ -23,6 +23,7 @@ describe('CommandTracker', () => {
     expect(transport.mock.calls[1]?.[0]).toBe(command);
     expect(transport.mock.calls[0]?.[0].requestId).toBe(command.requestId);
     expect(transport.mock.calls[0]?.[0].commandId).toBe(command.commandId);
+    expect(command).toMatchObject({ permissionMode: 'plan' });
     expect(tracker.pending()).toEqual([{ command, attempts: 2 }]);
 
     tracker.acknowledge(command.commandId);
@@ -59,6 +60,18 @@ describe('CommandTracker', () => {
     }));
     expect(approval.commandId).not.toBe(cancel.commandId);
     expect(approval.commandId).not.toBe(submit.commandId);
+  });
+
+  it('retries session deletion with the same session and command ID', () => {
+    const tracker = new CommandTracker(idFactory());
+    const sessionId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const command = tracker.createSessionDelete(sessionId);
+    const transport = vi.fn<(command: SideEffectCommand) => void>();
+    tracker.send(command, transport);
+    tracker.retry(command.commandId, transport);
+
+    expect(command).toMatchObject({ type: 'session.delete', sessionId });
+    expect(transport.mock.calls.map(([value]) => value)).toEqual([command, command]);
   });
 
   it('does not carry pending side effects across a reload-shaped tracker instance', () => {
