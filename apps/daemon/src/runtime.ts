@@ -24,6 +24,7 @@ export class DaemonRuntime {
     driver: AgentDriver,
     private readonly logger: Logger,
     private readonly stateDir: string,
+    private readonly refreshWorkspaces: () => void = () => undefined,
   ) {
     this.store = new Store(stateDir);
     this.store.setEventListener((event, target) => {
@@ -76,6 +77,7 @@ export class DaemonRuntime {
     try {
       switch (command.type) {
         case 'hello': {
+          this.refreshWorkspaces();
           this.connector.sendSnapshot(target, this.store.snapshot(this.config.workspaces));
           return;
         }
@@ -84,7 +86,13 @@ export class DaemonRuntime {
           return;
         }
         case 'command.submit': {
+          this.refreshWorkspaces();
           const execution = this.runner.submit(command, deviceId, target);
+          if (execution.kind === 'conflict') this.connector.sendError(target, requestId, commandId, 'command_id_conflict', 'Command ID was already used for a different request');
+          return;
+        }
+        case 'session.delete': {
+          const execution = await this.runner.deleteSession(command, deviceId, target);
           if (execution.kind === 'conflict') this.connector.sendError(target, requestId, commandId, 'command_id_conflict', 'Command ID was already used for a different request');
           return;
         }

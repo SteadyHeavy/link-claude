@@ -61,7 +61,7 @@ LINK_CLAUDE_ALLOW_MOCK_AGENT=true node apps/daemon/dist/cli.js run --mock-agent
 - daemon 的 SQLite 是 event seq、command 去重、审批与审计的权威；Relay 不恢复 Claude session，也不执行 shell。
 - 同一 daemon 下所有已配对设备权限相同。
 - 相同 command ID + 相同请求幂等；相同 ID + 不同请求返回 `command_id_conflict`。
-- Bash/写入等操作需要一次人工批准；未知工具和策略错误 fail closed。
+- PWA 可选择 Agent SDK 的六种权限模式，默认 auto；bypassPermissions 需二次确认。未知工具和策略错误 fail closed。
 - daemon 重启后活跃命令标为 `interrupted_unknown`，绝不自动重跑。任意 Bash 副作用不能保证绝对 exactly-once。
 - Cloudflare 在信任边界内；首版没有 E2EE。
 

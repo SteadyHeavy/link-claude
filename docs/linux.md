@@ -47,6 +47,27 @@ node apps/daemon/dist/cli.js init \
 
 生产 Relay 只接受 `wss://` 和 443，使用系统 CA。不要设置 `NODE_TLS_REJECT_UNAUTHORIZED=0`，不要把 token 放进 URL。`ws://` 仅在本地开发且显式设置 `LINK_CLAUDE_ALLOW_INSECURE_RELAY=true` 时可用。
 
+### Workspace 目录选择
+
+daemon 启动时会把 `config.json` 中显式配置的 workspace 与当前 Linux 用户 home 下的第一层可见普通目录合并，供 PWA 下拉列表选择。文件、隐藏目录（如 `.ssh`、`.config`）和符号链接不会自动加入；显式配置优先，相同真实路径不会重复出现。自动目录使用基于真实路径生成的稳定 ID，支持名称中的空格和非 ASCII 字符，总数最多 100 个 workspace。
+
+daemon 启动时会自动发现目录，网页重新连接时的 `hello` 和每次 prompt 提交前也会增量扫描；之后新建的可见目录无需重启即可出现在列表中。刷新只新增目录，不在网页刷新时移除已消失目录，避免影响 queued/running 工作；重启 daemon 会清理失效项。该过程不会修改 `config.json`，选择仍由每台设备保存在浏览器本地，不影响配对。
+
+所有已配对设备权限相同，都可以选择列表中的目录并让 Agent 在其中工作；这不是按设备划分的目录 ACL。不要把不希望已配对设备访问的目录显式配置为 workspace。
+
+### 可选：经局域网 HTTP CONNECT 代理
+
+如果 Linux 直连 Relay 被网络阻断，而同一局域网的 Windows 可以访问，可在 Windows 运行仅允许该 Linux 来源和指定 Relay 目标的 HTTP CONNECT 代理，然后在 Linux 设置：
+
+```bash
+# 替换为实际代理地址
+export LINK_CLAUDE_RELAY_PROXY=http://192.0.2.10:8080
+```
+
+`init`、`run` 和 `pair` 每个进程都必须看到同一个变量。未设置时保持直连；空值或非法值会明确失败，不会静默退回直连。只接受 `http://` CONNECT 代理，不读取 `HTTP_PROXY`、`HTTPS_PROXY` 或 `ALL_PROXY`。代理必须能解析并连接 Relay 的 443 端口，TLS 仍使用系统 CA 验证，不能关闭验证。
+
+该变量只作用于 daemon 的 Relay WebSocket，不影响 Agent SDK，并会从 SDK/工具子进程环境中移除。如代理 URL 含凭据，不要把它写入项目、命令参数或日志；使用权限受限的环境配置，并避免留在 shell history。
+
 真实模型认证不属于 Relay 配对。按官方 Claude Agent SDK 文档为该 Linux 用户配置自己的 Claude/Anthropic 认证；不要把任何 key 发到聊天或写入项目。自动 mock 联调不需要模型认证，真实模型 smoke test需用户另行批准。
 
 ## 3. 启动与配对
@@ -100,6 +121,8 @@ Type=simple
 UMask=0077
 WorkingDirectory=/home/<你的用户名>/link-claude
 Environment=LINK_CLAUDE_STATE_DIR=/home/<你的用户名>/.local/state/link-claude
+# 如使用 Relay CONNECT 代理，取消下一行注释并替换地址：
+# Environment=LINK_CLAUDE_RELAY_PROXY=http://192.0.2.10:8080
 ExecStart=/usr/bin/node /home/<你的用户名>/link-claude/apps/daemon/dist/cli.js run
 Restart=on-failure
 RestartSec=5

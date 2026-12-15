@@ -22,6 +22,7 @@
 ## 连接与路由
 
 - daemon 只向配置中的固定 Relay 建立 outbound WSS，生产使用 443 和系统 CA。
+- 可选 `LINK_CLAUDE_RELAY_PROXY` 只为 daemon Relay WebSocket 指定显式 HTTP CONNECT 代理，不读取通用代理变量、不设置全局 agent。代理是额外信任边界，应限制来源和目标；CONNECT 不关闭 Relay 的 TLS 验证。该变量及可能的代理凭据不会传入 Agent SDK/工具子进程。
 - daemon/device 身份从认证连接推导；客户端命令中的自报身份不被接受。
 - 每个新 daemon data 连接推进持久化 epoch 并替换旧连接。DO 每帧检查 attachment、Storage 和帧内 epoch，旧连接迟到帧无效。
 - control WSS 只创建配对，不推进 data epoch。
@@ -30,14 +31,20 @@
 
 ## 工具审批与路径
 
-Agent SDK 使用 `permissionMode: 'default'`，不启用 `bypassPermissions`。`settingSources: []` 禁止自动加载 user/project/local 设置和其中的 hooks/MCP 配置，首版只使用 daemon 显式提供的 PreToolUse/canUseTool。
+PWA 支持 Agent SDK 的 `default`、`acceptEdits`、`bypassPermissions`、`plan`、`dontAsk`、`auto` 六种权限模式，默认 `auto`。模式随每次 prompt 持久化到对应命令，修改选择器不改变已排队任务。`bypassPermissions` 需要页面二次确认，并只在对应命令中启用 `allowDangerouslySkipPermissions`；它会跳过 Claude 权限检查，风险显著。daemon 的 PreToolUse/canUseTool 和路径 deny 策略仍保留。`settingSources: []` 禁止自动加载 user/project/local 设置和其中的 hooks/MCP 配置。
 
 - PreToolUse 审计工具名、输入和决策。
 - Read/Write/Edit/Glob/Grep 等可识别路径经过 resolve/realpath containment，检查 `..`、绝对路径和已有 symlink 逃逸。
-- Bash、写入、WebFetch/WebSearch/Task 默认要求一次性人工批准；未知工具、无法判定路径或策略异常直接拒绝。
-- approve/deny/expire/cancel 竞争通过 SQLite 条件更新决定唯一赢家。审批失败或超时 fail closed。
+- Bash、写入、WebFetch/WebSearch/Task 由 auto 权限分类器处理，需要人工决定时请求一次性批准；未知工具、无法判定路径或策略异常直接拒绝。
+- approve/deny/expire/cancel 竞争通过 SQLite 条件更新决定唯一赢家。人工审批失败或超时 fail closed。
 - 路径检查与文件写入之间仍可能存在文件系统竞态；这不是强隔离 sandbox。不要在高对抗 workspace 中把它当作安全容器。
-- 任意 Bash 字符串不做不可靠的“路径解析沙箱”，而是展示给用户人工审批。批准后可能发生网络、删除、listener 等副作用。
+- 任意 Bash 字符串不做不可靠的“路径解析沙箱”。auto 模式可能自动批准 Bash；需要人工审批时会展示命令。批准后可能发生网络、删除、listener 等副作用。
+
+## Session 删除
+
+Session 只能在没有 queued/running/waiting_approval/cancelling 命令时删除，删除期间拒绝同一会话的新提交。服务器删除 SQLite 中的会话、命令、审批、审计和相关事件，并清理该会话的 Claude resume/transcript 数据；其他会话保留。为避免 replay 序号空洞，幸存事件切换到新 stream 并重新连续编号，在线设备通过新 snapshot/replay 同步。
+
+SQLite 使用 `secure_delete`，删除后尝试 checkpoint WAL。此功能不承诺 SSD/CoW 文件系统上的物理介质擦除，不删除 workspace 中由 Agent 创建或修改的项目文件，也无法删除模型服务商按自身政策保留的数据。
 
 ## 幂等与中断
 

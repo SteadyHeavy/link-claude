@@ -10,6 +10,7 @@ import {
 } from '@link-claude/protocol';
 import WebSocket, { type RawData } from 'ws';
 import { relayEndpoint } from './config.js';
+import { createRelayProxyAgent } from './relay-proxy.js';
 
 function controlText(data: RawData): string {
   if (Array.isArray(data)) return Buffer.concat(data).toString('utf8');
@@ -25,6 +26,7 @@ async function controlRequest<T>(options: {
 }): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const ws = new WebSocket(options.url, {
+      agent: createRelayProxyAgent(),
       headers: { Authorization: `Bearer ${options.token}` },
       rejectUnauthorized: true,
       handshakeTimeout: 15_000,

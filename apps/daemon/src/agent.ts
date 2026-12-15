@@ -1,4 +1,4 @@
-import type { EventKind, Workspace } from '@link-claude/protocol';
+import type { EventKind, PermissionMode, Workspace } from '@link-claude/protocol';
 
 export interface ApprovalRequest {
   toolUseId: string;
@@ -12,6 +12,7 @@ export interface AgentRunRequest {
   sdkSessionId?: string;
   workspace: Workspace;
   text: string;
+  permissionMode: PermissionMode;
   claudeConfigDir: string;
   model?: string;
   signal: AbortSignal;
@@ -28,6 +29,13 @@ export interface AgentRunResult {
   subtype: string;
 }
 
+export interface AgentSessionDeleteRequest {
+  sdkSessionId: string;
+  workspace: Workspace;
+  claudeConfigDir: string;
+}
+
 export interface AgentDriver {
   run(request: AgentRunRequest): Promise<AgentRunResult>;
+  deleteSession?(request: AgentSessionDeleteRequest): Promise<void>;
 }

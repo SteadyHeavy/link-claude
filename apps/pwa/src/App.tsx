@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import type { PermissionMode } from '@link-claude/protocol';
 import { ApiError, getIdentity, type PairingIdentity } from './api';
 import { ChatTimeline } from './components/ChatTimeline';
 import { PairingForm } from './components/PairingForm';
@@ -17,6 +18,8 @@ import {
 } from './reducer';
 import { useDaemonConnection } from './useDaemonConnection';
 
+const permissionModes: PermissionMode[] = ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'dontAsk', 'auto'];
+
 interface WorkspaceAppProps {
   identity: PairingIdentity;
   preferences: Preferences;
@@ -30,11 +33,15 @@ function WorkspaceApp({ identity, preferences, onPreferences, onAuthFailure }: W
   const onSessionAccepted = useCallback((sessionId: string) => {
     onPreferences({ sessionId });
   }, [onPreferences]);
+  const onSessionDeleted = useCallback((sessionId: string) => {
+    if (preferences.sessionId === sessionId) onPreferences({ sessionId: null });
+  }, [onPreferences, preferences.sessionId]);
   const {
     state,
     connection,
     pendingCommands,
     submitCommand,
+    deleteSession,
     cancelCommand,
     respondApproval,
     retryCommand,
@@ -42,6 +49,7 @@ function WorkspaceApp({ identity, preferences, onPreferences, onAuthFailure }: W
     daemonId: identity.daemonId,
     onAuthFailure,
     onSessionAccepted,
+    onSessionDeleted,
   });
 
   const workspaceId = state.workspaces.some((workspace) => workspace.id === preferences.workspaceId)
@@ -59,6 +67,13 @@ function WorkspaceApp({ identity, preferences, onPreferences, onAuthFailure }: W
   const selectedSessionId = knownSelectedSession || !preferences.sessionId
     ? knownSelectedSession?.id ?? null
     : preferences.sessionId;
+
+  useEffect(() => {
+    if (!state.streamId || !preferences.sessionId || knownSelectedSession) return;
+    const pendingSubmission = pendingCommands.some(({ command }) => command.type === 'command.submit'
+      && command.sessionId === preferences.sessionId);
+    if (!pendingSubmission) onPreferences({ sessionId: null });
+  }, [knownSelectedSession, onPreferences, pendingCommands, preferences.sessionId, state.streamId]);
   const timeline = useMemo(
     () => deriveTimeline(state, selectedSessionId),
     [state, selectedSessionId],
@@ -74,13 +89,21 @@ function WorkspaceApp({ identity, preferences, onPreferences, onAuthFailure }: W
     event.preventDefault();
     const prompt = text.trim();
     if (!workspaceId || !prompt) return;
-    submitCommand(workspaceId, prompt, selectedSessionId ?? undefined);
+    submitCommand(workspaceId, prompt, selectedSessionId ?? undefined, preferences.permissionMode);
     setText('');
   };
 
   const newSession = () => {
     onPreferences({ sessionId: null });
     composerRef.current?.focus();
+  };
+
+  const deletionPending = pendingCommands.some(({ command }) => command.type === 'session.delete'
+    && command.sessionId === selectedSessionId);
+  const deleteCurrentSession = () => {
+    if (!knownSelectedSession || activeCommands.length > 0 || deletionPending) return;
+    if (!window.confirm('永久删除服务器上的会话历史、命令记录和 Claude resume 数据？项目目录中的文件不会删除。')) return;
+    deleteSession(knownSelectedSession.id);
   };
 
   const connectionText = connection.replaying
@@ -105,6 +128,22 @@ function WorkspaceApp({ identity, preferences, onPreferences, onAuthFailure }: W
         </div>
         <div className="selectors">
           <div className="field">
+            <label htmlFor="permission-mode">Claude mode</label>
+            <select
+              id="permission-mode"
+              value={preferences.permissionMode}
+              onChange={(event) => {
+                const permissionMode = event.target.value as PermissionMode;
+                if (permissionMode === 'bypassPermissions' && !window.confirm(
+                  'bypassPermissions 会跳过 Claude 权限检查。daemon 的路径与 deny 策略仍保留，但工具操作风险显著增加。确定启用吗？',
+                )) return;
+                onPreferences({ permissionMode });
+              }}
+            >
+              {permissionModes.map((mode) => <option key={mode} value={mode}>{mode}</option>)}
+            </select>
+          </div>
+          <div className="field">
             <label htmlFor="workspace">Workspace</label>
             <select
               id="workspace"
@@ -114,7 +153,7 @@ function WorkspaceApp({ identity, preferences, onPreferences, onAuthFailure }: W
             >
               {state.workspaces.length === 0 && <option value="">Waiting for daemon…</option>}
               {state.workspaces.map((workspace) => (
-                <option key={workspace.id} value={workspace.id}>{workspace.name}</option>
+                <option key={workspace.id} value={workspace.id}>{workspace.name} · {workspace.root}</option>
               ))}
             </select>
           </div>
@@ -135,6 +174,15 @@ function WorkspaceApp({ identity, preferences, onPreferences, onAuthFailure }: W
                 ))}
               </select>
               <button type="button" className="icon-button" onClick={newSession} aria-label="Create a new session">+</button>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={deleteCurrentSession}
+                disabled={!knownSelectedSession || activeCommands.length > 0 || deletionPending}
+                aria-label="Delete current session"
+              >
+                {deletionPending ? 'Deleting…' : 'Delete'}
+              </button>
             </div>
           </div>
         </div>
@@ -156,7 +204,9 @@ function WorkspaceApp({ identity, preferences, onPreferences, onAuthFailure }: W
               {pendingCommands.map(({ command, attempts }) => (
                 <li key={command.commandId}>
                   <span>
-                    {command.type === 'command.submit' ? 'Prompt' : command.type === 'command.cancel' ? 'Cancellation' : 'Approval response'}
+                    {command.type === 'command.submit' ? 'Prompt'
+                      : command.type === 'command.cancel' ? 'Cancellation'
+                        : command.type === 'session.delete' ? 'Session deletion' : 'Approval response'}
                     <small>{attempts === 0 ? 'Not sent' : `${attempts} ${attempts === 1 ? 'attempt' : 'attempts'} · awaiting acknowledgement`}</small>
                   </span>
                   <button type="button" className="secondary-button" disabled={!isOnline} onClick={() => retryCommand(command.commandId)}>

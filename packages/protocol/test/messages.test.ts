@@ -20,7 +20,38 @@ describe('protocol frames', () => {
       workspaceId: 'default',
       text: 'hello',
     });
-    expect(parseTextFrame(frame, LIMITS.deviceFrameBytes, deviceCommandSchema).type).toBe('command.submit');
+    expect(parseTextFrame(frame, LIMITS.deviceFrameBytes, deviceCommandSchema)).toMatchObject({
+      type: 'command.submit',
+      permissionMode: 'auto',
+    });
+  });
+
+  it('accepts every Claude permission mode and rejects invalid values', () => {
+    const base = {
+      v: PROTOCOL_VERSION,
+      type: 'command.submit',
+      requestId,
+      commandId: crypto.randomUUID(),
+      workspaceId: 'default',
+      text: 'hello',
+    };
+    for (const permissionMode of ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'dontAsk', 'auto']) {
+      expect(deviceCommandSchema.parse({ ...base, permissionMode })).toMatchObject({ permissionMode });
+    }
+    expect(deviceCommandSchema.safeParse({ ...base, permissionMode: 'invalid' }).success).toBe(false);
+  });
+
+  it('validates strict session deletion commands', () => {
+    const command = {
+      v: PROTOCOL_VERSION,
+      type: 'session.delete',
+      requestId,
+      commandId: crypto.randomUUID(),
+      sessionId: crypto.randomUUID(),
+    };
+    expect(deviceCommandSchema.parse(command)).toEqual(command);
+    expect(deviceCommandSchema.safeParse({ ...command, extra: true }).success).toBe(false);
+    expect(deviceCommandSchema.safeParse({ ...command, sessionId: 'invalid' }).success).toBe(false);
   });
 
   it('rejects unknown identity fields and versions', () => {
