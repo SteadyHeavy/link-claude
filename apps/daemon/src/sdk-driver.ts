@@ -92,7 +92,6 @@ export class AgentSdkDriver implements AgentDriver {
         canUseTool: async (toolName, input, options) => {
           const policy = await evaluateToolPolicy(request.workspace.root, toolName, input);
           if (policy.decision === 'deny') return { behavior: 'deny', message: policy.reason, toolUseID: options.toolUseID };
-          if (policy.decision === 'allow') return { behavior: 'allow', updatedInput: input, toolUseID: options.toolUseID };
           try {
             const approval = await request.requestApproval({ toolUseId: options.toolUseID, toolName, input });
             request.audit(approval.allow ? 'permission.approved' : 'permission.denied', {

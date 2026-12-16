@@ -125,6 +125,15 @@ export function resolveRuntimeWorkspaces(
     return workspaces;
   }
 
+  if (!roots.has(home)) {
+    const baseId = `home-${createHash('sha256').update(home).digest('hex').slice(0, 24)}`;
+    let id = baseId;
+    for (let suffix = 2; ids.has(id); suffix += 1) id = `${baseId}-${suffix}`;
+    ids.set(id, home);
+    roots.add(home);
+    workspaces.push({ id, name: 'home', root: home });
+  }
+
   for (const name of entries) {
     if (name.startsWith('.')) continue;
     const candidate = join(home, name);
