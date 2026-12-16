@@ -35,8 +35,9 @@ describe('runtime workspace discovery', () => {
     const options = { homeDirectory: home };
     const result = resolveRuntimeWorkspaces([], options);
 
-    expect(result.map((workspace) => workspace.name)).toEqual(['Alpha', 'nested', '中文 目录']);
+    expect(result.map((workspace) => workspace.name)).toEqual(['home', 'Alpha', 'nested', '中文 目录']);
     expect(result.map((workspace) => workspace.root)).toEqual([
+      realpathSync(home),
       realpathSync(join(home, 'Alpha')),
       realpathSync(join(home, 'nested')),
       realpathSync(join(home, '中文 目录')),
@@ -49,15 +50,17 @@ describe('runtime workspace discovery', () => {
     const home = temporaryDirectory();
     mkdirSync(join(home, 'first'));
     const current = resolveRuntimeWorkspaces([], { homeDirectory: home });
-    const firstId = current[0]!.id;
+    const homeId = current[0]!.id;
+    const firstId = current[1]!.id;
     mkdirSync(join(home, 'second'));
 
     appendNewWorkspaces(current, resolveRuntimeWorkspaces([], { homeDirectory: home }));
 
-    expect(current.map((workspace) => workspace.name)).toEqual(['first', 'second']);
-    expect(current[0]?.id).toBe(firstId);
+    expect(current.map((workspace) => workspace.name)).toEqual(['home', 'first', 'second']);
+    expect(current[0]?.id).toBe(homeId);
+    expect(current[1]?.id).toBe(firstId);
     appendNewWorkspaces(current, []);
-    expect(current.map((workspace) => workspace.name)).toEqual(['first', 'second']);
+    expect(current.map((workspace) => workspace.name)).toEqual(['home', 'first', 'second']);
   });
 
   it('preserves configured entries and deduplicates their roots', () => {
@@ -69,7 +72,14 @@ describe('runtime workspace discovery', () => {
       configured('alias', project),
     ], { homeDirectory: home });
 
-    expect(result).toEqual([{ id: 'custom', name: 'custom', root: realpathSync(project) }]);
+    expect(result).toEqual([
+      { id: 'custom', name: 'custom', root: realpathSync(project) },
+      {
+        id: `home-${createHash('sha256').update(realpathSync(home)).digest('hex').slice(0, 24)}`,
+        name: 'home',
+        root: realpathSync(home),
+      },
+    ]);
 
     const other = temporaryDirectory();
     expect(() => resolveRuntimeWorkspaces([
@@ -111,8 +121,9 @@ describe('runtime workspace discovery', () => {
 
     expect(result).toHaveLength(100);
     expect(result[0]?.id).toBe('default');
-    expect(result.slice(1).map((workspace) => workspace.name)).toEqual(
-      Array.from({ length: 99 }, (_, index) => `dir-${String(index).padStart(3, '0')}`),
+    expect(result[1]?.name).toBe('home');
+    expect(result.slice(2).map((workspace) => workspace.name)).toEqual(
+      Array.from({ length: 98 }, (_, index) => `dir-${String(index).padStart(3, '0')}`),
     );
     expect(warnings).toEqual(['Home workspace discovery stopped at the 100-workspace limit']);
   });

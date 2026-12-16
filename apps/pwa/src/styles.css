@@ -150,7 +150,7 @@ h2 { font-size: 1rem; }
 .text-button { min-height: 36px; padding: 0.3rem 0.5rem; color: #93c5fd; border: 0; }
 .run-panel { display: grid; gap: 0.6rem; border-color: #92400e; }
 .approval-panel { display: grid; gap: 0.75rem; }
-.approval-card { border-color: #a16207; background: #292315; }
+.approval-card { border-color: #a16207; background: #292315; scroll-margin-block: 1rem 8rem; }
 .approval-card > p { margin: 0.3rem 0; font-size: 0.8rem; }
 .approval-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 0.65rem; margin-top: 0.65rem; }
 .composer {

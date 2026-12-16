@@ -29,6 +29,7 @@ interface WorkspaceAppProps {
 
 function WorkspaceApp({ identity, preferences, onPreferences, onAuthFailure }: WorkspaceAppProps) {
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const approvalPanelRef = useRef<HTMLElement>(null);
   const [text, setText] = useState('');
   const onSessionAccepted = useCallback((sessionId: string) => {
     onPreferences({ sessionId });
@@ -83,6 +84,11 @@ function WorkspaceApp({ identity, preferences, onPreferences, onAuthFailure }: W
     [state, selectedSessionId],
   );
   const approvals = useMemo(() => derivePendingApprovals(state), [state]);
+  const latestApprovalId = approvals[approvals.length - 1]?.approvalId ?? null;
+  useEffect(() => {
+    if (!latestApprovalId) return;
+    approvalPanelRef.current?.lastElementChild?.scrollIntoView({ block: 'nearest' });
+  }, [latestApprovalId]);
   const isOnline = connection.phase === 'connected' && connection.daemonOnline;
 
   const submit = (event: FormEvent) => {
@@ -240,8 +246,10 @@ function WorkspaceApp({ identity, preferences, onPreferences, onAuthFailure }: W
           </section>
         )}
 
+        <ChatTimeline items={timeline} />
+
         {approvals.length > 0 && (
-          <section className="approval-panel" aria-labelledby="approval-title">
+          <section ref={approvalPanelRef} className="approval-panel" aria-labelledby="approval-title">
             <h2 id="approval-title">Approval needed</h2>
             {approvals.map((approval) => {
               const responding = pendingCommands.some(({ command }) => command.type === 'approval.respond'
@@ -263,8 +271,6 @@ function WorkspaceApp({ identity, preferences, onPreferences, onAuthFailure }: W
             })}
           </section>
         )}
-
-        <ChatTimeline items={timeline} />
       </main>
 
       <form className="composer" onSubmit={submit}>

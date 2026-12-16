@@ -35,7 +35,7 @@ PWA 支持 Agent SDK 的 `default`、`acceptEdits`、`bypassPermissions`、`plan
 
 - PreToolUse 审计工具名、输入和决策。
 - Read/Write/Edit/Glob/Grep 等可识别路径经过 resolve/realpath containment，检查 `..`、绝对路径和已有 symlink 逃逸。
-- Bash、写入、WebFetch/WebSearch/Task 由 auto 权限分类器处理，需要人工决定时请求一次性批准；未知工具、无法判定路径或策略异常直接拒绝。
+- Bash、写入、WebFetch/WebSearch/Agent（兼容 Task）等工具的模式相关 allow/ask 决策交由 Claude 原生权限引擎，需要人工决定时请求一次性批准；未知工具、无法判定路径或策略异常直接拒绝。
 - approve/deny/expire/cancel 竞争通过 SQLite 条件更新决定唯一赢家。人工审批失败或超时 fail closed。
 - 路径检查与文件写入之间仍可能存在文件系统竞态；这不是强隔离 sandbox。不要在高对抗 workspace 中把它当作安全容器。
 - 任意 Bash 字符串不做不可靠的“路径解析沙箱”。auto 模式可能自动批准 Bash；需要人工审批时会展示命令。批准后可能发生网络、删除、listener 等副作用。

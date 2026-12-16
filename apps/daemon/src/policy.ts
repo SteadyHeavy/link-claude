@@ -2,7 +2,7 @@ import { realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 
 export interface PolicyDecision {
-  decision: 'allow' | 'ask' | 'deny';
+  decision: 'defer' | 'deny';
   reason: string;
 }
 
@@ -15,9 +15,7 @@ const filePathFields: Record<string, string> = {
   LS: 'path',
 };
 
-const readOnlyTools = new Set(['Read', 'Glob', 'Grep', 'LS']);
-const writeTools = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
-const approvalTools = new Set(['Bash', 'WebFetch', 'WebSearch', 'Task']);
+const nativeNonFileTools = new Set(['TodoWrite', 'Bash', 'WebFetch', 'WebSearch', 'Task', 'Agent']);
 
 function inside(root: string, candidate: string): boolean {
   const rel = relative(root, candidate);
@@ -57,13 +55,9 @@ export async function evaluateToolPolicy(
   input: Record<string, unknown>,
 ): Promise<PolicyDecision> {
   try {
-    if (toolName === 'TodoWrite') return { decision: 'allow', reason: 'Internal task list' };
-    if (toolName === 'Bash') {
-      stringField(input, 'command');
-      return { decision: 'ask', reason: 'Bash requires one-time human approval' };
-    }
-    if (approvalTools.has(toolName)) {
-      return { decision: 'ask', reason: `${toolName} requires one-time human approval` };
+    if (toolName === 'Bash') stringField(input, 'command');
+    if (nativeNonFileTools.has(toolName)) {
+      return { decision: 'defer', reason: `${toolName} uses native Claude permissions` };
     }
 
     const pathField = filePathFields[toolName];
@@ -82,9 +76,7 @@ export async function evaluateToolPolicy(
       return { decision: 'deny', reason: `Unknown tool: ${toolName}` };
     }
 
-    if (readOnlyTools.has(toolName)) return { decision: 'allow', reason: 'Workspace read' };
-    if (writeTools.has(toolName)) return { decision: 'ask', reason: 'Workspace write requires approval' };
-    return { decision: 'deny', reason: 'No policy decision available' };
+    return { decision: 'defer', reason: `${toolName} uses native Claude permissions` };
   } catch (error) {
     return { decision: 'deny', reason: error instanceof Error ? error.message : 'Policy check failed' };
   }
