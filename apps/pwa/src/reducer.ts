@@ -4,6 +4,7 @@ import type {
   Session,
   Snapshot,
   StreamEvent,
+  TaskStatePayload,
   Workspace,
 } from '@link-claude/protocol';
 import {
@@ -19,6 +20,7 @@ import {
   parseCommandStatusUpdate,
   parseNotice,
   parseSessionUpsert,
+  parseTaskState,
   parseToolCall,
   parseToolDiff,
   parseToolInputDelta,
@@ -270,18 +272,21 @@ export type TimelineItem =
       isError: boolean;
       diff?: string;
     }
+  | { type: 'task'; key: string; seq: number; state: TaskStatePayload }
   | { type: 'notice'; key: string; seq: number; text: string }
   | { type: 'ack'; key: string; seq: number; acknowledgement: CommandAck }
   | { type: 'run'; key: string; seq: number; text: string };
 
 type AssistantTimelineItem = Extract<TimelineItem, { type: 'assistant' }>;
 type ToolTimelineItem = Extract<TimelineItem, { type: 'tool' }>;
+type TaskTimelineItem = Extract<TimelineItem, { type: 'task' }>;
 
 export function deriveTimeline(state: ChatState, sessionId: string | null): TimelineItem[] {
   if (!sessionId) return [];
   const items: TimelineItem[] = [];
   const assistants = new Map<string, AssistantTimelineItem>();
   const tools = new Map<string, ToolTimelineItem>();
+  const tasks = new Map<string, TaskTimelineItem>();
 
   for (const event of state.events) {
     if (event.sessionId !== sessionId && event.kind !== 'command.ack') continue;
@@ -358,6 +363,23 @@ export function deriveTimeline(state: ChatState, sessionId: string | null): Time
       continue;
     }
 
+    if (event.kind === 'task.state') {
+      const taskState = parseTaskState(event.payload);
+      if (!taskState) continue;
+      const key = `task:${event.sessionId ?? 'none'}:${taskState.taskId}`;
+      let task = tasks.get(key);
+      if (!task) {
+        task = { type: 'task', key, seq: event.seq, state: taskState };
+        tasks.set(key, task);
+        items.push(task);
+      } else {
+        const currentRun = task.state.runId;
+        if (currentRun && taskState.runId && taskState.runId < currentRun) continue;
+        task.state = taskState;
+      }
+      continue;
+    }
+
     if (event.kind === 'approval.state') continue;
 
     if (event.kind === 'command.ack') {
@@ -377,11 +399,16 @@ export function deriveTimeline(state: ChatState, sessionId: string | null): Time
 
     if (event.kind === 'run.result') {
       const payload = asRecord(event.payload);
+      const wrappedResult = asRecord(payload?.result);
+      const finalText = typeof wrappedResult?.result === 'string' ? wrappedResult.result : undefined;
+      if (payload?.status === 'succeeded' && finalText === '') continue;
       const text = payload?.error !== undefined
         ? formatPlainText(payload.error)
-        : payload?.result !== undefined
-          ? formatPlainText(payload.result)
-          : formatPlainText(payload?.status ?? 'Run finished');
+        : finalText !== undefined
+          ? finalText
+          : payload?.result !== undefined
+            ? formatPlainText(payload.result)
+            : formatPlainText(payload?.status ?? 'Run finished');
       items.push({ type: 'run', key: event.eventId, seq: event.seq, text });
     }
   }

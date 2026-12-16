@@ -32,6 +32,23 @@ function ToolCard({ item }: { item: Extract<TimelineItem, { type: 'tool' }> }) {
   );
 }
 
+function TaskCard({ item }: { item: Extract<TimelineItem, { type: 'task' }> }) {
+  const { state } = item;
+  const active = state.status === 'pending' || state.status === 'running' || state.status === 'paused';
+  return (
+    <article className={`tool-card task-card${active ? ' task-active' : ''}`} aria-label={`${state.description ?? 'Agent task'}: ${state.status}`}>
+      <div className="tool-heading">
+        <span className="tool-icon" aria-hidden="true">◌</span>
+        <strong>{state.description ?? state.subagentType ?? state.taskType ?? 'Agent task'}</strong>
+        <span className={`task-status task-${state.status}`}>{state.status}</span>
+      </div>
+      <div className="task-meta">{state.background ? 'Background' : 'Foreground'}{state.subagentType ? ` · ${state.subagentType}` : ''}</div>
+      {state.summary && <p className="task-summary">{state.summary}</p>}
+      {state.error && state.error !== state.summary && <p className="error compact">{state.error}</p>}
+    </article>
+  );
+}
+
 export function ChatTimeline({ items }: { items: TimelineItem[] }) {
   if (items.length === 0) {
     return (
@@ -57,6 +74,7 @@ export function ChatTimeline({ items }: { items: TimelineItem[] }) {
           );
         }
         if (item.type === 'tool') return <ToolCard key={item.key} item={item} />;
+        if (item.type === 'task') return <TaskCard key={item.key} item={item} />;
         if (item.type === 'ack') {
           return (
             <p key={item.key} className="inline-notice error" role="status">

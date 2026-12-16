@@ -185,6 +185,21 @@ export const toolCallPayloadSchema = z.object({
   input: recordSchema,
 }).strict();
 
+export const taskStatePayloadSchema = z.object({
+  taskId: z.string().min(1).max(512),
+  runId: z.string().min(1).max(512).optional(),
+  toolUseId: z.string().min(1).max(512).optional(),
+  taskType: z.string().min(1).max(200).optional(),
+  subagentType: z.string().min(1).max(200).optional(),
+  description: z.string().min(1).max(4000).optional(),
+  background: z.boolean(),
+  status: z.enum(['pending', 'running', 'paused', 'completed', 'failed', 'stopped']),
+  summary: z.string().max(100_000).optional(),
+  error: z.string().max(10_000).optional(),
+}).strict();
+
+export type TaskStatePayload = z.infer<typeof taskStatePayloadSchema>;
+
 export type DeviceCommand = z.infer<typeof deviceCommandSchema>;
 export type RelayDaemonCommand = z.infer<typeof relayDaemonCommandSchema>;
 export type DaemonEvent = z.infer<typeof daemonEventSchema>;

@@ -6,10 +6,12 @@ import {
   query,
   type HookInput,
   type HookJSONOutput,
+  type SDKResultMessage,
   type SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentDriver, AgentRunRequest, AgentRunResult, AgentSessionDeleteRequest } from './agent.js';
 import { evaluateToolPolicy } from './policy.js';
+import { SdkBackgroundTracker } from './sdk-background.js';
 import { StreamNormalizer } from './stream.js';
 
 const require = createRequire(import.meta.url);
@@ -19,6 +21,16 @@ function resolveClaudeCodeExecutable(): string | undefined {
   // Workspace installs can nest this package; the SDK's default lookup only checks beside itself.
   const packageJson = require.resolve('@anthropic-ai/claude-agent-sdk-linux-x64/package.json');
   return join(dirname(packageJson), 'claude');
+}
+
+function runResult(sdkSessionId: string | undefined, message: SDKResultMessage): AgentRunResult {
+  const isError = message.subtype !== 'success' || message.is_error;
+  const result = message.subtype === 'success'
+    ? message.result
+    : 'errors' in message && Array.isArray(message.errors)
+      ? message.errors.join('\n')
+      : `Agent ended with ${message.subtype}`;
+  return { sdkSessionId, result, isError, subtype: message.subtype };
 }
 
 export class AgentSdkDriver implements AgentDriver {
@@ -33,10 +45,23 @@ export class AgentSdkDriver implements AgentDriver {
 
   async run(request: AgentRunRequest): Promise<AgentRunResult> {
     const abortController = new AbortController();
-    const abort = (): void => abortController.abort();
+    let promptFinished = false;
+    let finishPrompt = (): void => {};
+    const promptClosed = new Promise<void>((resolve) => {
+      finishPrompt = (): void => {
+        if (promptFinished) return;
+        promptFinished = true;
+        resolve();
+      };
+    });
+    const abort = (): void => {
+      finishPrompt();
+      abortController.abort();
+    };
     if (request.signal.aborted) abort();
     request.signal.addEventListener('abort', abort, { once: true });
     const normalizer = new StreamNormalizer();
+    const tracker = new SdkBackgroundTracker();
     let sdkSessionId = request.sdkSessionId;
 
     async function* prompt(): AsyncGenerator<SDKUserMessage> {
@@ -45,6 +70,8 @@ export class AgentSdkDriver implements AgentDriver {
         message: { role: 'user', content: request.text },
         parent_tool_use_id: null,
       };
+      // Closing this generator closes Claude Code's input and its background tasks.
+      await promptClosed;
     }
 
     const preToolUse = async (input: HookInput, toolUseID: string | undefined): Promise<HookJSONOutput> => {
@@ -83,6 +110,7 @@ export class AgentSdkDriver implements AgentDriver {
         ...(sdkSessionId ? { resume: sdkSessionId } : {}),
         ...(request.model ? { model: request.model } : {}),
         includePartialMessages: true,
+        agentProgressSummaries: true,
         permissionMode: request.permissionMode,
         ...(request.permissionMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}),
         settingSources: [],
@@ -109,28 +137,44 @@ export class AgentSdkDriver implements AgentDriver {
       },
     });
 
+    let finishRequested = false;
     try {
       for await (const message of running) {
-        if ('session_id' in message && typeof message.session_id === 'string' && sdkSessionId !== message.session_id) {
+        const nested = 'parent_tool_use_id' in message
+          && typeof message.parent_tool_use_id === 'string'
+          && message.parent_tool_use_id.length > 0;
+        if (!nested && 'session_id' in message && typeof message.session_id === 'string' && sdkSessionId !== message.session_id) {
           sdkSessionId = message.session_id;
           request.onSdkSession(sdkSessionId);
           request.emit('daemon.notice', { level: 'debug', code: 'sdk.session', message: 'SDK session updated' });
         }
+        if (tracker.handle(message, request.emit)) continue;
+        if (message.type === 'result') {
+          const outcome = tracker.observeResult(message);
+          if (!outcome.duplicate && outcome.done && !finishRequested) {
+            finishRequested = true;
+            if (outcome.error) abortController.abort();
+            finishPrompt();
+          }
+          continue;
+        }
+        if (nested) continue;
         if (message.type === 'stream_event') normalizer.streamEvent(message.event, request.emit);
         if (message.type === 'assistant') normalizer.assistant(message.message, request.emit);
         if (message.type === 'user') normalizer.toolResult(message.message, request.emit);
-        if (message.type === 'result') {
-          const isError = message.subtype !== 'success' || message.is_error;
-          const result = message.subtype === 'success'
-            ? message.result
-            : 'errors' in message && Array.isArray(message.errors)
-              ? message.errors.join('\n')
-              : `Agent ended with ${message.subtype}`;
-          return { sdkSessionId, result, isError, subtype: message.subtype };
-        }
       }
-      throw new Error('Agent stream ended without a result');
+      const result = tracker.latestResult;
+      if (!result) throw new Error('Agent stream ended without a result');
+      if (!tracker.hasTerminalError && !tracker.canFinish) {
+        throw new Error('Agent stream ended before background tasks and their reports completed');
+      }
+      return runResult(sdkSessionId, result);
+    } catch (error) {
+      // Streaming query() can throw after yielding its terminal error result.
+      if (tracker.latestResult && tracker.hasTerminalError) return runResult(sdkSessionId, tracker.latestResult);
+      throw error;
     } finally {
+      finishPrompt();
       request.signal.removeEventListener('abort', abort);
       running.close();
     }

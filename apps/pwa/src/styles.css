@@ -136,6 +136,14 @@ h2 { font-size: 1rem; }
 }
 .tool-heading { display: flex; align-items: center; gap: 0.5rem; }
 .tool-icon { color: #93c5fd; }
+.task-card { overflow-wrap: anywhere; }
+.task-active { border-color: #2563eb; }
+.task-status { margin-left: auto; color: #94a3b8; font-size: 0.72rem; text-transform: capitalize; }
+.task-running, .task-pending, .task-paused { color: #93c5fd; }
+.task-completed { color: #6ee7b7; }
+.task-failed, .task-stopped { color: #fda4af; }
+.task-meta { margin-top: 0.3rem; color: #94a3b8; font-size: 0.75rem; }
+.task-summary { margin: 0.65rem 0 0; white-space: pre-wrap; }
 .error-badge, .current-badge { margin-left: 0.4rem; color: #fda4af; font-size: 0.72rem; }
 .current-badge { color: #6ee7b7; }
 .diff { color: #bbf7d0; }

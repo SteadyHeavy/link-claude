@@ -82,6 +82,7 @@ export const eventKindSchema = z.enum([
   'tool.call',
   'tool.result',
   'tool.diff',
+  'task.state',
   'approval.state',
   'run.result',
   'daemon.notice',
