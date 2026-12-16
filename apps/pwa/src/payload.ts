@@ -4,11 +4,13 @@ import {
   commandStatusSchema,
   idSchema,
   sessionSchema,
+  taskStatePayloadSchema,
   toolCallPayloadSchema,
   type Approval,
   type CommandInfo,
   type CommandStatus,
   type Session,
+  type TaskStatePayload,
 } from '@link-claude/protocol';
 
 export interface CommandAck {
@@ -140,6 +142,11 @@ export function parseToolInputDelta(value: unknown): { toolUseId: string; delta:
 
 export function parseToolCall(value: unknown) {
   const parsed = toolCallPayloadSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+export function parseTaskState(value: unknown): TaskStatePayload | null {
+  const parsed = taskStatePayloadSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
 }
 

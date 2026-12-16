@@ -6,6 +6,8 @@ import {
   parseTextFrame,
   PROTOCOL_VERSION,
   relayDaemonCommandSchema,
+  streamEventSchema,
+  taskStatePayloadSchema,
 } from '@link-claude/protocol';
 
 const requestId = crypto.randomUUID();
@@ -87,6 +89,32 @@ describe('protocol frames', () => {
       command,
     });
     expect(forwarded.command).toEqual(command);
+  });
+
+  it('validates replayable background task state without local output paths', () => {
+    const task = taskStatePayloadSchema.parse({
+      taskId: 'agent-1',
+      runId: 'run-1',
+      toolUseId: 'tool-1',
+      taskType: 'local_agent',
+      description: 'Research the architecture',
+      background: true,
+      status: 'completed',
+      summary: 'Research complete',
+    });
+    expect(streamEventSchema.parse({
+      streamId: crypto.randomUUID(),
+      seq: 1,
+      eventId: crypto.randomUUID(),
+      kind: 'task.state',
+      occurredAt: new Date().toISOString(),
+      workspaceId: 'default',
+      sessionId: crypto.randomUUID(),
+      commandId: crypto.randomUUID(),
+      payload: task,
+    }).kind).toBe('task.state');
+    expect(taskStatePayloadSchema.safeParse({ ...task, output_file: '/private/task.jsonl' }).success).toBe(false);
+    expect(taskStatePayloadSchema.safeParse({ ...task, status: 'unknown' }).success).toBe(false);
   });
 
   it('canonicalizes object keys for request hashes', () => {

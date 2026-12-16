@@ -284,3 +284,71 @@ describe('derived approvals and assistant corrections', () => {
     ]);
   });
 });
+
+describe('background task timeline', () => {
+  const running = {
+    taskId: 'agent-1',
+    runId: 'run-2',
+    toolUseId: 'tool-agent-1',
+    taskType: 'local_agent',
+    subagentType: 'general-purpose',
+    description: 'Research the architecture',
+    background: true,
+    status: 'running',
+  };
+
+  it('merges full task snapshots and reconstructs terminal state during replay', () => {
+    const events = [
+      event(1, 'task.state', running),
+      event(2, 'task.state', { ...running, summary: 'Reading the model files' }),
+      event(3, 'task.state', { ...running, status: 'completed', summary: 'Architecture report ready' }),
+    ];
+    let live = withSnapshot();
+    for (const item of events) live = chatReducer(live, { type: 'event', event: item });
+    const expected = deriveTimeline(live, SESSION);
+    expect(expected).toEqual([
+      expect.objectContaining({
+        type: 'task',
+        state: expect.objectContaining({ status: 'completed', summary: 'Architecture report ready' }),
+      }),
+    ]);
+
+    let replayed = withSnapshot();
+    for (const item of [...events].reverse()) replayed = chatReducer(replayed, { type: 'event', event: item });
+    expect(deriveTimeline(replayed, SESSION)).toEqual(expected);
+  });
+
+  it('does not let a late older run regress the visible task state', () => {
+    let state = withSnapshot();
+    state = chatReducer(state, { type: 'event', event: event(1, 'task.state', running) });
+    state = chatReducer(state, {
+      type: 'event',
+      event: event(2, 'task.state', { ...running, runId: 'run-1', status: 'completed', summary: 'Old result' }),
+    });
+    expect(deriveTimeline(state, SESSION)).toEqual([
+      expect.objectContaining({ type: 'task', state: expect.objectContaining({ runId: 'run-2', status: 'running' }) }),
+    ]);
+  });
+
+  it('hides empty success metadata but unwraps real final text', () => {
+    let state = withSnapshot();
+    state = chatReducer(state, {
+      type: 'event',
+      event: event(1, 'run.result', {
+        status: 'succeeded',
+        result: { sessionId: crypto.randomUUID(), status: 'succeeded', result: '', subtype: 'success' },
+      }),
+    });
+    expect(deriveTimeline(state, SESSION)).toEqual([]);
+    state = chatReducer(state, {
+      type: 'event',
+      event: event(2, 'run.result', {
+        status: 'succeeded',
+        result: { sessionId: crypto.randomUUID(), status: 'succeeded', result: 'Final summary', subtype: 'success' },
+      }),
+    });
+    expect(deriveTimeline(state, SESSION)).toEqual([
+      expect.objectContaining({ type: 'run', text: 'Final summary' }),
+    ]);
+  });
+});
